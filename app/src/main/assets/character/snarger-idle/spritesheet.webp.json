@@ -1,0 +1,135 @@
+{
+  "frames": {
+    "1000234845": {
+      "frame": {
+        "x": 0,
+        "y": 0,
+        "w": 525,
+        "h": 525
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 525,
+        "h": 525
+      },
+      "sourceSize": {
+        "w": 525,
+        "h": 525
+      }
+    },
+    "1000234846": {
+      "frame": {
+        "x": 526,
+        "y": 0,
+        "w": 525,
+        "h": 525
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 525,
+        "h": 525
+      },
+      "sourceSize": {
+        "w": 525,
+        "h": 525
+      }
+    },
+    "1000234849": {
+      "frame": {
+        "x": 1051,
+        "y": 0,
+        "w": 525,
+        "h": 525
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 525,
+        "h": 525
+      },
+      "sourceSize": {
+        "w": 525,
+        "h": 525
+      }
+    },
+    "1000234850": {
+      "frame": {
+        "x": 1576,
+        "y": 0,
+        "w": 525,
+        "h": 525
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 525,
+        "h": 525
+      },
+      "sourceSize": {
+        "w": 525,
+        "h": 525
+      }
+    },
+    "1000234851": {
+      "frame": {
+        "x": 2101,
+        "y": 0,
+        "w": 525,
+        "h": 525
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 525,
+        "h": 525
+      },
+      "sourceSize": {
+        "w": 525,
+        "h": 525
+      }
+    },
+    "1000234852": {
+      "frame": {
+        "x": 2626,
+        "y": 0,
+        "w": 525,
+        "h": 525
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 525,
+        "h": 525
+      },
+      "sourceSize": {
+        "w": 525,
+        "h": 525
+      }
+    }
+  },
+  "meta": {
+    "app": "Sprite Sheet Maker",
+    "version": "1.0",
+    "image": "spritesheet.webp",
+    "format": "RGBA8888",
+    "size": {
+      "w": 3152,
+      "h": 526
+    },
+    "scale": "1"
+  }
+}
