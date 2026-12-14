@@ -35,37 +35,16 @@ data class Expedition(
 )
 
 @Serializable
-data class Answer(
-    val questionId: String,
-    val selectedIndex: Int,
-    val correct: Boolean
-)
-
-@Serializable
-data class Battle(
-    val id: String,
-    val expeditionId: String,
-    val chapter: Int,
-    val answers: MutableList<Answer> = mutableListOf(),
-    var status: String = "active", // active, passed, failed
-    var goldReward: Int = 0,
-    var gemsReward: Int = 0,
-    var xpReward: Int = 0
-)
-
-@Serializable
 data class BattleResult(
-    val id: String,
     val expeditionId: String,
     val chapter: Int,
-    val answers: List<Answer>,
-    val status: String,
-    val goldReward: Int,
-    val gemsReward: Int = 0,
-    val xpReward: Int,
-    val total: Int,
+    val passed: Boolean,
     val correct: Int,
-    val completedAt: String
+    val total: Int,
+    val goldReward: Int,
+    val gemsReward: Int,
+    val xpReward: Int,
+    val completedAt: Long,
 )
 
 @Serializable
@@ -79,14 +58,17 @@ data class GameData(
     var gold: Int = 1000,
     var gems: Int = 200,
     var xp: Int = 0,
-    var favor: Int = 0,
     val inventory: MutableList<String> = mutableListOf(
-        "Blue Mage Robe", "Quill Staff", "Spectacles", "HP Elixir"
+        "Blue Mage Robe", "Quill Staff", "Spectacles", "HP Elixir", "HP Elixir"
     ),
+    /** Equipped item name per [ItemSlot] name. */
+    val equipped: MutableMap<String, String> = mutableMapOf(),
     val expeditions: MutableList<Expedition> = mutableListOf(),
     var lastAdventure: LastAdventure? = null,
-    var battle: Battle? = null,
-    var battleHistory: MutableList<BattleResult> = mutableListOf()
+    /** Best score (0-100 %) per "expeditionId:chapter". */
+    val bestScores: MutableMap<String, Int> = mutableMapOf(),
+    // New name so saves holding the old battle history format still load.
+    val results: MutableList<BattleResult> = mutableListOf()
 )
 
 @Serializable
@@ -94,67 +76,40 @@ data class UserSettings(
     val playerName: String = "Nerd Adventurer",
     val sfxVolume: Float = 0.8f,
     val sfxMuted: Boolean = false,
+    val musicVolume: Float = 0.6f,
+    val musicMuted: Boolean = false,
     val reduceMotion: Boolean = false,
     val plan: String = "Free"
 )
 
-@Serializable
-data class BattleCombatOutcome(
-    val playerHp: Int,
-    val playerMaxHp: Int = 500,
-    val enemyHp: Int,
-    val enemyMaxHp: Int = 100,
-    val enemiesDefeated: Int,
-    val finished: Boolean
-)
+/** What a finished battle paid out (shown on the result panel). */
+data class BattleReward(val gold: Int, val gems: Int, val xp: Int, val firstClear: Boolean)
 
-@Serializable
-data class QuestionPublic(
-    val id: String,
-    val prompt: String,
-    val options: List<String>,
-    val sourcePage: Int
-)
+fun scoreKey(expeditionId: String, chapter: Int) = "$expeditionId:$chapter"
 
-@Serializable
-data class QuestionFeedback(
-    val id: String,
-    val prompt: String,
-    val options: List<String>,
-    val sourcePage: Int,
-    val selectedIndex: Int,
-    val correct: Boolean,
-    val answerIndex: Int,
-    val explanation: String
-)
+fun gradeForPercent(percent: Int): String = when {
+    percent >= 100 -> "A+"
+    percent >= 90 -> "A"
+    percent >= 80 -> "B"
+    percent >= 70 -> "C"
+    percent >= 60 -> "D"
+    else -> "F"
+}
 
-@Serializable
-data class BattleSnapshot(
-    val id: String,
-    val expeditionId: String,
-    val chapter: Int,
-    val answers: List<Answer>,
-    val status: String,
-    val goldReward: Int,
-    val gemsReward: Int,
-    val xpReward: Int,
-    val total: Int,
-    val correct: Int,
-    val playerHp: Int,
-    val playerMaxHp: Int,
-    val enemyHp: Int,
-    val enemyMaxHp: Int,
-    val enemiesDefeated: Int,
-    val finished: Boolean,
-    val pendingGold: Int,
-    val pendingGems: Int,
-    val question: QuestionPublic? = null,
-    val feedback: QuestionFeedback? = null
-)
+fun gradeArt(grade: String) = if (grade == "A+") "icon/grade/A-plus-grade.webp" else "icon/grade/Grade $grade.webp"
 
-data class SummonRewardItem(
-    val name: String,
-    val category: String, // Equipment or Potions
-    val rarity: String,   // Common, Rare, Epic, Legendary
-    val iconName: String
-)
+/** Reward formulas, shared by the battle payout and the "Up to" numbers on scroll cards. */
+object Rewards {
+    const val GOLD_PER_CORRECT = 40
+    const val GEMS_PER_CORRECT = 6
+    const val XP_PER_CORRECT = 10
+    const val FIRST_CLEAR_GOLD = 300
+    const val FIRST_CLEAR_XP = 100
+
+    fun maxGold(expedition: Expedition) =
+        expedition.regions.sumOf { it.questionCount() * GOLD_PER_CORRECT + FIRST_CLEAR_GOLD }
+
+    fun maxGems(expedition: Expedition) = expedition.regions.sumOf { it.questionCount() * GEMS_PER_CORRECT }
+}
+
+fun Region.questionCount() = questionBank?.size ?: questions

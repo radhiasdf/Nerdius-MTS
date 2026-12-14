@@ -19,6 +19,11 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class GeminiForgeEngine {
+    private companion object {
+        const val MODEL = "gemini-2.5-flash"
+        const val MAX_PDF_BYTES = 10L * 1024 * 1024
+    }
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(90, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
@@ -48,8 +53,15 @@ class GeminiForgeEngine {
     )
 
     @Serializable
+    private data class GenerationConfig(
+        val responseMimeType: String = "application/json",
+        val temperature: Float = 0.4f
+    )
+
+    @Serializable
     private data class GeminiRequest(
-        val contents: List<GeminiContent>
+        val contents: List<GeminiContent>,
+        val generationConfig: GenerationConfig = GenerationConfig()
     )
 
     @Serializable
@@ -92,9 +104,13 @@ class GeminiForgeEngine {
         apiKey: String
     ): Expedition = withContext(Dispatchers.IO) {
         val pdfMetadata = PdfParser.inspectPdf(context, pdfUri)
-            ?: throw IllegalArgumentException("Invalid PDF file. Please select a readable PDF up to 25 MB.")
+            ?: throw IllegalArgumentException("Couldn't read that file. Please pick a valid PDF.")
+        if (pdfMetadata.byteSize > MAX_PDF_BYTES) {
+            pdfMetadata.file.delete()
+            throw IllegalArgumentException("That PDF is too big. Please pick one under 10 MB.")
+        }
 
-        val fileBytes = pdfMetadata.file.readBytes()
+        val fileBytes = pdfMetadata.file.readBytes().also { pdfMetadata.file.delete() }
         val base64Pdf = Base64.encodeToString(fileBytes, Base64.NO_WRAP)
 
         val promptText = """
@@ -111,6 +127,7 @@ class GeminiForgeEngine {
                - Clear explanation
                - Relevant source page number
 
+            Write the chapters and questions in the same language as the PDF.
             Respond strictly in valid JSON format matching this schema:
             {
               "title": "Expedition Title",
@@ -147,15 +164,27 @@ class GeminiForgeEngine {
 
         val bodyString = json.encodeToString(GeminiRequest.serializer(), requestPayload)
         val request = Request.Builder()
-            .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=$apiKey")
+            .url("https://generativelanguage.googleapis.com/v1beta/models/$MODEL:generateContent")
+            .header("x-goog-api-key", apiKey)
             .post(bodyString.toRequestBody("application/json".toMediaType()))
             .build()
 
-        val response = client.newCall(request).execute()
-        val responseBody = response.body?.string()
-
-        if (!response.isSuccessful || responseBody == null) {
-            throw IllegalStateException("Gemini API request failed (${response.code}). Check your API key and connection.")
+        val responseBody = try {
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string()
+                if (!response.isSuccessful || body == null) {
+                    throw IllegalStateException(
+                        when (response.code) {
+                            400, 401, 403 -> "Gemini rejected the request (${response.code}). Check that the API key is valid."
+                            429 -> "Gemini is busy right now (rate limit). Please wait a minute and try again."
+                            else -> "Gemini request failed (${response.code}). Please try again."
+                        }
+                    )
+                }
+                body
+            }
+        } catch (e: java.io.IOException) {
+            throw IllegalStateException("No connection to Gemini. Check your internet and try again.")
         }
 
         val geminiResp = json.decodeFromString(GeminiResponse.serializer(), responseBody)
@@ -168,17 +197,24 @@ class GeminiForgeEngine {
             .substringBeforeLast("```")
             .trim()
 
-        val generated = json.decodeFromString(GeneratedExpedition.serializer(), cleanJsonText)
+        val generated = runCatching { json.decodeFromString(GeneratedExpedition.serializer(), cleanJsonText) }
+            .getOrElse { throw IllegalStateException("Gemini sent back an unexpected format. Please try again.") }
+        if (generated.regions.isEmpty() || generated.regions.all { it.questions.isEmpty() }) {
+            throw IllegalStateException("Gemini couldn't make questions from this PDF. Try a PDF with more text.")
+        }
 
         val expeditionId = UUID.randomUUID().toString()
-        val regions = generated.regions.mapIndexed { regIndex, reg ->
+        val regions = generated.regions.filter { it.questions.isNotEmpty() }.mapIndexed { regIndex, reg ->
             val chapterNum = regIndex + 1
-            val questions = reg.questions.take(10).mapIndexed { qIndex, q ->
+            val questions = reg.questions
+                .filter { it.prompt.isNotBlank() && it.options.size >= 2 && it.answerIndex in 0 until minOf(4, it.options.size) }
+                .take(10)
+                .mapIndexed { qIndex, q ->
                 Question(
-                    id = "$chapterNum-${qIndex + 1}",
+                    id = "$expeditionId-$chapterNum-${qIndex + 1}",
                     prompt = q.prompt,
-                    options = if (q.options.size >= 4) q.options.take(4) else listOf("Option A", "Option B", "Option C", "Option D"),
-                    answerIndex = if (q.answerIndex in 0..3) q.answerIndex else 0,
+                    options = q.options.take(4),
+                    answerIndex = q.answerIndex,
                     explanation = q.explanation,
                     sourcePage = q.sourcePage
                 )
@@ -197,7 +233,7 @@ class GeminiForgeEngine {
 
         Expedition(
             id = expeditionId,
-            title = generated.title,
+            title = generated.title.ifBlank { pdfMetadata.fileName.removeSuffix(".pdf") },
             file = pdfMetadata.fileName,
             progress = 0,
             regions = regions

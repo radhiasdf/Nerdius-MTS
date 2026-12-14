@@ -8,15 +8,17 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 
-class GameLocalDataSource(private val context: Context) {
+/** Save files for one player. The guest keeps the original file names so existing saves carry over. */
+class GameLocalDataSource(private val context: Context, userKey: String = AccountStore.GUEST) {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
         prettyPrint = true
     }
 
-    private val gameFile = File(context.filesDir, "game_state.json")
-    private val settingsFile = File(context.filesDir, "user_settings.json")
+    private val suffix = if (userKey == AccountStore.GUEST) "" else "_$userKey"
+    private val gameFile = File(context.filesDir, "game_state$suffix.json")
+    private val settingsFile = File(context.filesDir, "user_settings$suffix.json")
 
     fun loadGameData(): GameData {
         return try {

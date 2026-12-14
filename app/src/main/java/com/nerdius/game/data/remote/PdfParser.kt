@@ -3,6 +3,7 @@ package com.nerdius.game.data.remote
 import android.content.Context
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.os.ParcelFileDescriptor
 import java.io.File
 import java.io.FileOutputStream
@@ -34,7 +35,10 @@ object PdfParser {
             renderer.close()
             descriptor.close()
 
-            val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "study_material.pdf"
+            val fileName = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                ?: uri.lastPathSegment?.substringAfterLast('/')
+                ?: "study_material.pdf"
 
             PdfMetadata(
                 fileName = fileName,

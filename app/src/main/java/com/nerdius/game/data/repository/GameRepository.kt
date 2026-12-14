@@ -1,30 +1,42 @@
 package com.nerdius.game.data.repository
 
 import android.content.Context
+import com.nerdius.game.data.local.AccountStore
 import com.nerdius.game.data.local.GameLocalDataSource
 import com.nerdius.game.data.model.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.util.UUID
-import kotlin.math.max
 
-class GameRepository(context: Context) {
-    private val localDataSource = GameLocalDataSource(context)
+/**
+ * Single source of truth for one player's save. [switchUser] swaps to another account's files.
+ * Every mutation saves to disk and re-emits a copy so Compose sees the change.
+ */
+class GameRepository(private val context: Context, userKey: String) {
+    private var localDataSource = GameLocalDataSource(context, userKey)
 
-    private val _gameData = MutableStateFlow(localDataSource.loadGameData())
+    private val _gameData = MutableStateFlow(loadGame())
     val gameData: StateFlow<GameData> = _gameData.asStateFlow()
 
     private val _userSettings = MutableStateFlow(localDataSource.loadUserSettings())
     val userSettings: StateFlow<UserSettings> = _userSettings.asStateFlow()
 
-    init {
-        // Ensure tutorial expedition exists
-        val current = _gameData.value
-        if (current.expeditions.none { it.id == "tutorial" }) {
-            current.expeditions.add(0, TutorialData.createTutorialExpedition())
-            saveState()
+    fun switchUser(userKey: String, displayName: String?) {
+        localDataSource = GameLocalDataSource(context, userKey)
+        _gameData.value = loadGame()
+        _userSettings.value = localDataSource.loadUserSettings()
+        if (displayName != null && _userSettings.value.playerName == UserSettings().playerName) {
+            updateSettings(playerName = displayName)
         }
+    }
+
+    private fun loadGame(): GameData {
+        val game = localDataSource.loadGameData()
+        if (game.expeditions.none { it.id == "tutorial" }) {
+            game.expeditions.add(0, TutorialData.createTutorialExpedition())
+            localDataSource.saveGameData(game)
+        }
+        return game
     }
 
     private fun saveState() {
@@ -37,256 +49,95 @@ class GameRepository(context: Context) {
         _userSettings.value = _userSettings.value.copy()
     }
 
-    fun updateSettings(playerName: String? = null, sfxVolume: Float? = null, sfxMuted: Boolean? = null, reduceMotion: Boolean? = null) {
-        val current = _userSettings.value
-        _userSettings.value = current.copy(
-            playerName = playerName ?: current.playerName,
-            sfxVolume = sfxVolume ?: current.sfxVolume,
-            sfxMuted = sfxMuted ?: current.sfxMuted,
-            reduceMotion = reduceMotion ?: current.reduceMotion
-        )
+    fun updateSettings(transform: (UserSettings) -> UserSettings) {
+        _userSettings.value = transform(_userSettings.value)
         saveSettings()
     }
 
-    fun computeCombat(battle: Battle, totalQuestions: Int): BattleCombatOutcome {
-        val correctCount = battle.answers.count { it.correct }
-        val incorrectCount = battle.answers.size - correctCount
-        val playerHp = max(0, 500 - incorrectCount * 50)
-        val enemiesDefeated = correctCount / 2
-        val finished = playerHp == 0 || battle.answers.size == totalQuestions
-        val enemyHp = if (finished && correctCount > 0 && correctCount % 2 == 0) 0 else 100 - (correctCount % 2) * 50
+    private fun updateSettings(playerName: String) = updateSettings { it.copy(playerName = playerName) }
 
-        return BattleCombatOutcome(
-            playerHp = playerHp,
-            playerMaxHp = 500,
-            enemyHp = enemyHp,
-            enemyMaxHp = 100,
-            enemiesDefeated = enemiesDefeated,
-            finished = finished
-        )
-    }
+    // ------------------------------------------------------------------ battles
 
-    fun activeRegion(expeditionId: String, chapter: Int): Region? {
-        val exp = _gameData.value.expeditions.find { it.id == expeditionId } ?: return null
-        return exp.regions.find { it.chapter == chapter }
-    }
-
-    fun startBattle(expeditionId: String, chapter: Int): BattleSnapshot? {
-        val game = _gameData.value
-        val region = activeRegion(expeditionId, chapter) ?: return null
-        val questionBank = region.questionBank ?: return null
-        if (questionBank.isEmpty()) return null
-
-        val newBattle = Battle(
-            id = UUID.randomUUID().toString(),
-            expeditionId = expeditionId,
-            chapter = chapter,
-            answers = mutableListOf(),
-            status = "active",
-            goldReward = 0,
-            gemsReward = 0,
-            xpReward = 0
-        )
-        game.battle = newBattle
-        game.lastAdventure = LastAdventure(expeditionId, chapter)
-        saveState()
-
-        return getBattleSnapshot()
-    }
-
-    fun answerQuestion(questionId: String, selectedIndex: Int): BattleSnapshot? {
-        val game = _gameData.value
-        val battle = game.battle ?: return null
-        if (battle.status != "active") return getBattleSnapshot()
-
-        val region = activeRegion(battle.expeditionId, battle.chapter) ?: return null
-        val questions = region.questionBank ?: return null
-
-        // Check if question already answered
-        val existing = battle.answers.find { it.questionId == questionId }
-        if (existing != null) return getBattleSnapshot()
-
-        val currentQuestionIndex = battle.answers.size
-        if (currentQuestionIndex >= questions.size) return getBattleSnapshot()
-
-        val question = questions[currentQuestionIndex]
-        if (question.id != questionId) return getBattleSnapshot()
-
-        val isCorrect = selectedIndex == question.answerIndex
-        battle.answers.add(Answer(questionId, selectedIndex, isCorrect))
-
-        val outcome = computeCombat(battle, questions.size)
-        if (outcome.finished) {
-            completeBattleInternal(battle, questions.size, outcome)
-        }
-
-        saveState()
-        return getBattleSnapshot()
-    }
-
-    fun restartBattle(): BattleSnapshot? {
-        val battle = _gameData.value.battle ?: return null
-        return startBattle(battle.expeditionId, battle.chapter)
-    }
-
-    fun exitBattle() {
-        val game = _gameData.value
-        game.battle = null
+    fun markAdventureStarted(expeditionId: String, chapter: Int) {
+        _gameData.value.lastAdventure = LastAdventure(expeditionId, chapter)
         saveState()
     }
 
-    private fun completeBattleInternal(battle: Battle, totalQuestions: Int, outcome: BattleCombatOutcome) {
+    /**
+     * Pays out a finished battle and records progress. Clearing a chapter for the first time gives a
+     * bonus and unlocks progress; every correct answer earns gold, gems and XP.
+     */
+    fun recordBattle(expeditionId: String, chapter: Int, correct: Int, total: Int, passed: Boolean): BattleReward {
         val game = _gameData.value
-        val correctCount = battle.answers.count { it.correct }
-        battle.status = if (outcome.playerHp > 0) "passed" else "failed"
+        val expedition = game.expeditions.firstOrNull { it.id == expeditionId }
+        val key = scoreKey(expeditionId, chapter)
+        val percent = if (total > 0) correct * 100 / total else 0
+        val firstClear = passed && key !in game.bestScores
 
-        val expedition = game.expeditions.find { it.id == battle.expeditionId }
-        if (expedition != null && battle.status == "passed") {
-            val progressPercent = (battle.chapter * 100) / expedition.regions.size
-            if (progressPercent > expedition.progress) {
-                expedition.progress = progressPercent
-                battle.goldReward = 450
-                battle.xpReward = 100
-                game.gold += battle.goldReward
-                game.xp += battle.xpReward
-            }
-            val dropGold = outcome.enemiesDefeated * 100
-            val dropGems = outcome.enemiesDefeated * 50
-            battle.goldReward += dropGold
-            battle.gemsReward = dropGems
-            game.gold += dropGold
-            game.gems += dropGems
+        var gold = correct * Rewards.GOLD_PER_CORRECT
+        val gems = correct * Rewards.GEMS_PER_CORRECT
+        var xp = correct * Rewards.XP_PER_CORRECT
+        if (firstClear) {
+            gold += Rewards.FIRST_CLEAR_GOLD
+            xp += Rewards.FIRST_CLEAR_XP
+        }
+        game.gold += gold
+        game.gems += gems
+        game.xp += xp
+
+        if (passed) game.bestScores[key] = maxOf(game.bestScores[key] ?: 0, percent)
+        if (passed && expedition != null) {
+            val index = expedition.regions.indexOfFirst { it.chapter == chapter }
+            val progress = ((index + 1) * 100) / expedition.regions.size.coerceAtLeast(1)
+            if (progress > expedition.progress) expedition.progress = progress
         }
 
-        val result = BattleResult(
-            id = battle.id,
-            expeditionId = battle.expeditionId,
-            chapter = battle.chapter,
-            answers = battle.answers.toList(),
-            status = battle.status,
-            goldReward = battle.goldReward,
-            gemsReward = battle.gemsReward,
-            xpReward = battle.xpReward,
-            total = totalQuestions,
-            correct = correctCount,
-            completedAt = System.currentTimeMillis().toString()
-        )
-
-        game.battleHistory.add(result)
-        if (game.battleHistory.size > 20) {
-            game.battleHistory.removeAt(0)
-        }
+        game.results.add(BattleResult(expeditionId, chapter, passed, correct, total, gold, gems, xp, System.currentTimeMillis()))
+        if (game.results.size > 50) game.results.removeAt(0)
+        saveState()
+        return BattleReward(gold, gems, xp, firstClear)
     }
 
-    fun completeBattle(): BattleSnapshot? {
+    /** Uses up one of the equipped potion. Unequips it once the last one is gone. */
+    fun consumeEquippedPotion() {
         val game = _gameData.value
-        val battle = game.battle ?: return null
-        val region = activeRegion(battle.expeditionId, battle.chapter) ?: return null
-        val questions = region.questionBank ?: return null
-        val outcome = computeCombat(battle, questions.size)
-
-        if (battle.status == "active") {
-            completeBattleInternal(battle, questions.size, outcome)
-            saveState()
-        }
-
-        return getBattleSnapshot()
+        val name = game.equipped[ItemSlot.Potion.name] ?: return
+        game.inventory.remove(name)
+        if (name !in game.inventory) game.equipped.remove(ItemSlot.Potion.name)
+        saveState()
     }
 
-    fun getBattleSnapshot(): BattleSnapshot? {
+    // ------------------------------------------------------------------ bazaar & bag
+
+    fun performSummon(count: Int): List<GameItem> {
         val game = _gameData.value
-        val battle = game.battle ?: return null
-        val region = activeRegion(battle.expeditionId, battle.chapter) ?: return null
-        val questions = region.questionBank ?: return null
-
-        val outcome = computeCombat(battle, questions.size)
-        val nextQuestion = if (battle.status == "active" && !outcome.finished && battle.answers.size < questions.size) {
-            questions[battle.answers.size]
-        } else null
-
-        val previousAnswer = battle.answers.lastOrNull()
-        val answeredQuestion = previousAnswer?.let { ans -> questions.find { it.id == ans.questionId } }
-
-        val questionPublic = nextQuestion?.let {
-            QuestionPublic(it.id, it.prompt, it.options, it.sourcePage)
-        }
-
-        val feedback = if (previousAnswer != null && answeredQuestion != null) {
-            QuestionFeedback(
-                id = answeredQuestion.id,
-                prompt = answeredQuestion.prompt,
-                options = answeredQuestion.options,
-                sourcePage = answeredQuestion.sourcePage,
-                selectedIndex = previousAnswer.selectedIndex,
-                correct = previousAnswer.correct,
-                answerIndex = answeredQuestion.answerIndex,
-                explanation = answeredQuestion.explanation
-            )
-        } else null
-
-        return BattleSnapshot(
-            id = battle.id,
-            expeditionId = battle.expeditionId,
-            chapter = battle.chapter,
-            answers = battle.answers.toList(),
-            status = battle.status,
-            goldReward = battle.goldReward,
-            gemsReward = battle.gemsReward,
-            xpReward = battle.xpReward,
-            total = questions.size,
-            correct = battle.answers.count { it.correct },
-            playerHp = outcome.playerHp,
-            playerMaxHp = outcome.playerMaxHp,
-            enemyHp = outcome.enemyHp,
-            enemyMaxHp = outcome.enemyMaxHp,
-            enemiesDefeated = outcome.enemiesDefeated,
-            finished = outcome.finished,
-            pendingGold = if (battle.status == "active") outcome.enemiesDefeated * 100 else 0,
-            pendingGems = if (battle.status == "active") outcome.enemiesDefeated * 50 else 0,
-            question = questionPublic,
-            feedback = feedback
-        )
-    }
-
-    fun performSummon(count: Int): List<SummonRewardItem> {
-        val game = _gameData.value
-        val cost = if (count == 10) 900 else 100
+        val cost = summonCost(count)
         if (game.gems < cost) return emptyList()
-
         game.gems -= cost
-
-        val availablePool = listOf(
-            SummonRewardItem("Blue Mage Robe", "Equipment", "Common", "blue_mage_robe"),
-            SummonRewardItem("Flame Mage Robe", "Equipment", "Rare", "flame_mage_robe"),
-            SummonRewardItem("Forest Mage Robe", "Equipment", "Rare", "forest_mage_robe"),
-            SummonRewardItem("Royal Armor", "Equipment", "Epic", "royal_armor"),
-            SummonRewardItem("Scholar Sword", "Equipment", "Common", "scholar_sword"),
-            SummonRewardItem("Crystal Staff", "Equipment", "Rare", "crystal_staff"),
-            SummonRewardItem("Astral Staff", "Equipment", "Legendary", "astral_staff"),
-            SummonRewardItem("Quill Staff", "Equipment", "Common", "quill_staff"),
-            SummonRewardItem("Spectacles", "Equipment", "Common", "spectacles"),
-            SummonRewardItem("Star Gem", "Equipment", "Rare", "star_gem"),
-            SummonRewardItem("Clock Amulet", "Equipment", "Rare", "clock_amulet"),
-            SummonRewardItem("HP Elixir", "Potions", "Common", "hp_elixir"),
-            SummonRewardItem("MP Elixir", "Potions", "Common", "mp_elixir"),
-            SummonRewardItem("Gold Elixir", "Potions", "Rare", "gold_elixir"),
-            SummonRewardItem("Mind Elixir", "Potions", "Rare", "mind_elixir")
-        )
-
-        val rewards = mutableListOf<SummonRewardItem>()
-        repeat(count) {
-            val rolled = availablePool.random()
-            rewards.add(rolled)
-            game.inventory.add(rolled.name)
-        }
-
+        val rewards = List(count) { ItemCatalog.roll() }
+        rewards.forEach { game.inventory.add(it.name) }
         saveState()
         return rewards
     }
 
-    fun addExpedition(expedition: Expedition) {
+    fun toggleEquip(item: GameItem) {
         val game = _gameData.value
-        game.expeditions.add(expedition)
+        if (item.name !in game.inventory) return
+        val slot = item.slot.name
+        if (game.equipped[slot] == item.name) game.equipped.remove(slot) else game.equipped[slot] = item.name
         saveState()
     }
+
+    fun addExpedition(expedition: Expedition) {
+        _gameData.value.expeditions.add(expedition)
+        saveState()
+    }
+
+    companion object {
+        fun summonCost(count: Int) = if (count >= 10) 900 else 100 * count
+    }
 }
+
+/** Builds the repository for whoever is signed in (or the guest save when nobody is). */
+fun GameRepository(context: Context, accounts: AccountStore) =
+    GameRepository(context, accounts.currentSession()?.key ?: AccountStore.GUEST)
